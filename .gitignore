@@ -1,7 +1,12 @@
-# IGNORE PYTHON CACHE
-__pycache__
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+desktop.ini
+.DS_Store
 
-# IGNORE THE TOOLS DIRECTORIES SO YOU DON'T END UP UPLOADING THE TOOLS TO THE REPO
+# Cloned tools (when stored inside the repo folder)
 calculator/
 EmailAll/
 pagodo/
@@ -11,6 +16,4 @@ watch/
 MAC_changer/
 QRcode/
 barcode/
-
-# IGNORE TRASH
-desktop.ini
+DDoSRipper/
