@@ -49,27 +49,44 @@ class ToolInstaller:
     def tool_dir(self, tool_name: str) -> Path:
         return self.config.base_path / tool_name
 
+    def _venv_bin(self, tool_path: Path, exe_name: str) -> Path:
+        if sys.platform == "win32":
+            return tool_path / ".venv" / "Scripts" / f"{exe_name}.exe"
+        return tool_path / ".venv" / "bin" / exe_name
+
+    def resolve_binary(self, tool_name: str) -> str | None:
+        """Resolve a host binary or isolated venv console script."""
+        spec = TOOL_CATALOG.get(tool_name)
+        if not spec or not spec.bin_name:
+            return None
+        if spec.install_mode == "host":
+            found = shutil.which(spec.bin_name)
+            if found:
+                return found
+        venv_exe = self._venv_bin(self.tool_dir(tool_name), spec.bin_name)
+        if venv_exe.exists():
+            return str(venv_exe)
+        return shutil.which(spec.bin_name)
+
     def is_installed(self, tool_name: str) -> bool:
         spec = TOOL_CATALOG.get(tool_name)
-        if spec and spec.host_only:
+        if not spec:
+            return False
+        if spec.install_mode == "builtin":
             return True
+        if spec.install_mode in ("host", "pip"):
+            return self.resolve_binary(tool_name) is not None
         return self.tool_dir(tool_name).exists()
 
     def tool_python(self, tool_name: str) -> str:
-        """Return the tool's isolated venv python if present, else host python."""
         tdir = self.tool_dir(tool_name)
-        if sys.platform == "win32":
-            venv_py = tdir / ".venv" / "Scripts" / "python.exe"
-        else:
-            venv_py = tdir / ".venv" / "bin" / "python"
+        venv_py = self._venv_bin(tdir, "python")
         return str(venv_py) if venv_py.exists() else self.host_python
 
     def _ensure_venv(self, tool_path: Path) -> str:
+        tool_path.mkdir(parents=True, exist_ok=True)
         venv_dir = tool_path / ".venv"
-        if sys.platform == "win32":
-            venv_py = venv_dir / "Scripts" / "python.exe"
-        else:
-            venv_py = venv_dir / "bin" / "python"
+        venv_py = self._venv_bin(tool_path, "python")
 
         if not venv_py.exists():
             print(f"[*] Creating isolated virtualenv in {venv_dir}...")
@@ -84,9 +101,35 @@ class ToolInstaller:
         if not spec:
             print(f"{RED}[ERR] Tool '{tool_name}' is not registered in the catalog.{GREEN}")
             return False
-        if spec.host_only:
+
+        if spec.install_mode == "builtin":
             return True
 
+        if spec.install_mode == "host":
+            if self.resolve_binary(tool_name):
+                return True
+            if spec.pip_package:
+                print(f"[*] '{spec.bin_name}' not found on host; installing '{spec.pip_package}' into isolated venv...")
+                py = self._ensure_venv(self.tool_dir(tool_name))
+                res = subprocess.run([py, "-m", "pip", "install", spec.pip_package], check=False)
+                return res.returncode == 0
+            print(f"{RED}[ERR] '{spec.bin_name}' is not installed on this host.{GREEN}")
+            print(f"{YELLOW}[TIP] Install it via your OS package manager (e.g. sudo pacman -S {spec.bin_name} / sudo apt install {spec.bin_name}).{GREEN}")
+            return False
+
+        if spec.install_mode == "pip":
+            if self.resolve_binary(tool_name):
+                return True
+            print(f"===== Installing {tool_name} ({spec.pip_package}) in isolated venv =====")
+            py = self._ensure_venv(self.tool_dir(tool_name))
+            res = subprocess.run([py, "-m", "pip", "install", spec.pip_package], check=False)
+            if res.returncode == 0:
+                print(f"[+] {tool_name} installed successfully.")
+                return True
+            print(f"{RED}[ERR] Failed to install {spec.pip_package}.{GREEN}")
+            return False
+
+        # install_mode == "git"
         dest = self.tool_dir(tool_name)
         if dest.exists():
             print(f"[+] {tool_name} is already installed at {dest}")
@@ -94,7 +137,7 @@ class ToolInstaller:
 
         print(f"===== Installing {tool_name} =====")
         cmd = ["git", "clone", "--depth", "1"]
-        if spec.branch and spec.branch != "master":
+        if spec.branch:
             cmd.extend(["-b", spec.branch])
         cmd.extend([spec.url, str(dest)])
 
@@ -120,20 +163,23 @@ class ToolInstaller:
     def update_all(self) -> None:
         updated = 0
         for name, spec in TOOL_CATALOG.items():
-            if spec.host_only:
-                continue
             tdir = self.tool_dir(name)
-            if (tdir / ".git").exists():
-                print(f"[*] Updating {name}...")
+            if spec.install_mode == "git" and (tdir / ".git").exists():
+                print(f"[*] Updating {name} (git pull)...")
                 subprocess.run(["git", "-C", str(tdir), "pull", "--ff-only"], check=False)
                 updated += 1
+            elif spec.install_mode == "pip" and (tdir / ".venv").exists():
+                print(f"[*] Upgrading {name} ({spec.pip_package})...")
+                py = self.tool_python(name)
+                subprocess.run([py, "-m", "pip", "install", "-U", spec.pip_package], check=False)
+                updated += 1
         if updated == 0:
-            print(f"{YELLOW}[!] No installed git tools found in {self.config.base_path}.{GREEN}")
+            print(f"{YELLOW}[!] No installed git/pip tools found in {self.config.base_path}.{GREEN}")
 
     def uninstall(self, tool_name: str) -> bool:
         tdir = self.tool_dir(tool_name)
         if not tdir.exists():
-            print(f"{YELLOW}[!] {tool_name} is not installed.{GREEN}")
+            print(f"{YELLOW}[!] {tool_name} has no local directory to remove.{GREEN}")
             return False
         shutil.rmtree(tdir)
         print(f"[+] Removed {tool_name} ({tdir}).")

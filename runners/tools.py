@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import platform
 import re
 import shlex
+import socket
 import subprocess
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Callable
 
@@ -16,6 +21,18 @@ from core.installer import ToolInstaller
 MAC_REGEX = re.compile(r"^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
 IFACE_REGEX = re.compile(r"^[a-zA-Z0-9_.:-]{1,32}$")
 SQLMAP_TECHNIQUES = set("BEUSTQ")
+
+SECURITY_HEADERS = (
+    "Strict-Transport-Security",
+    "Content-Security-Policy",
+    "X-Frame-Options",
+    "X-Content-Type-Options",
+    "Referrer-Policy",
+    "Permissions-Policy",
+)
+
+TOP_PORTS = (21, 22, 23, 25, 53, 80, 110, 139, 143, 443, 445, 3000, 3306, 3389, 5432, 6379, 8000, 8080, 8443, 9090)
+WEB_PORTS = (80, 443, 3000, 3001, 5000, 8000, 8080, 8443, 8888, 9000)
 
 
 def build_sqlmap_command(
@@ -48,6 +65,110 @@ def build_sqlmap_command(
             cmd.append(f"--risk={risk}")
 
     return cmd
+
+
+def build_nmap_command(nmap_bin: str, target: str, preset: str = "quick", extra_ports: str = "") -> list[str]:
+    target = target.strip()
+    if preset == "service":
+        return [nmap_bin, "-sV", "-sC", "-T4", target]
+    if preset == "stealth":
+        return [nmap_bin, "-sS", "-T4", "--top-ports", "1000", target]
+    if preset == "full":
+        return [nmap_bin, "-p-", "-T4", "-sV", target]
+    if preset == "custom" and extra_ports.strip():
+        return [nmap_bin, "-p", extra_ports.strip(), "-sV", target]
+    return [nmap_bin, "-F", "-T4", target]
+
+
+def build_sherlock_command(sherlock_bin: str, username: str, preset: str = "fast") -> list[str]:
+    user = username.strip()
+    if preset == "save":
+        return [sherlock_bin, user, "--print-found", "--timeout", "15", "--output", f"{user}_osint.txt"]
+    if preset == "nsfw":
+        return [sherlock_bin, user, "--print-found", "--nsfw", "--timeout", "10"]
+    return [sherlock_bin, user, "--print-found", "--timeout", "10"]
+
+
+def build_holehe_command(holehe_bin: str, email: str, only_used: bool = True) -> list[str]:
+    cmd = [holehe_bin, email.strip()]
+    if only_used:
+        cmd.append("--only-used")
+    return cmd
+
+
+def build_ytdlp_command(ytdlp_bin: str, url: str, preset: str = "best_mp4") -> list[str]:
+    target = url.strip()
+    if preset == "mp3":
+        return [ytdlp_bin, "-x", "--audio-format", "mp3", "--audio-quality", "0", target]
+    if preset == "1080p":
+        return [ytdlp_bin, "-f", "bestvideo[height<=1080]+bestaudio/best[height<=1080]", "--merge-output-format", "mp4", target]
+    if preset == "playlist_mp3":
+        return [ytdlp_bin, "--yes-playlist", "-x", "--audio-format", "mp3", "-o", "%(playlist_index)s - %(title)s.%(ext)s", target]
+    return [ytdlp_bin, "-f", "bestvideo+bestaudio/best", "--merge-output-format", "mp4", target]
+
+
+def audit_http_target(raw_url: str, timeout: float = 8.0) -> dict[str, object]:
+    """Pure-Python DNS + HTTP security header audit."""
+    url = raw_url.strip()
+    if not url.startswith(("http://", "https://")):
+        url = f"https://{url}"
+
+    parsed = urllib.parse.urlparse(url)
+    host = parsed.hostname or ""
+    ips: list[str] = []
+    try:
+        ips = sorted({info[4][0] for info in socket.getaddrinfo(host, None)})
+    except socket.gaierror:
+        ips = []
+
+    req = urllib.request.Request(url, method="GET", headers={"User-Agent": "Bollua-CLItool/2.1"})
+    status = 0
+    headers: dict[str, str] = {}
+    final_url = url
+    error_msg = ""
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = resp.status
+            final_url = resp.geturl()
+            headers = dict(resp.headers.items())
+    except urllib.error.HTTPError as err:
+        status = err.code
+        headers = dict(err.headers.items()) if err.headers else {}
+    except Exception as exc:
+        error_msg = str(exc)
+
+    lower_map = {k.lower(): v for k, v in headers.items()}
+    present = {h: lower_map[h.lower()] for h in SECURITY_HEADERS if h.lower() in lower_map}
+    missing = [h for h in SECURITY_HEADERS if h.lower() not in lower_map]
+
+    return {
+        "url": final_url,
+        "host": host,
+        "ips": ips,
+        "status": status,
+        "server": lower_map.get("server", ""),
+        "powered_by": lower_map.get("x-powered-by", ""),
+        "present_headers": present,
+        "missing_headers": missing,
+        "error": error_msg,
+    }
+
+
+def scan_tcp_ports(host: str, ports: list[int], timeout: float = 0.5) -> list[int]:
+    """Concurrent pure-Python TCP connect probe."""
+    open_ports: list[int] = []
+
+    def _probe(port: int) -> int | None:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.settimeout(timeout)
+            return port if sock.connect_ex((host, port)) == 0 else None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(64, max(1, len(ports)))) as pool:
+        for res in pool.map(_probe, ports):
+            if res is not None:
+                open_ports.append(res)
+
+    return sorted(open_ports)
 
 
 def validate_mac(mac: str) -> bool:
@@ -89,19 +210,39 @@ class ToolRunner:
             print(f"{RED}[ERR] Executable not found: {exc}{GREEN}")
         self._pause()
 
-    def run_generic(self, tool_name: str) -> None:
-        spec = TOOL_CATALOG[tool_name]
-        tdir = self.installer.tool_dir(tool_name)
-        script = tdir / spec.entrypoint
+    def run_nmap(self) -> None:
         self.clear_fn()
-
-        if not script.exists():
-            print(f"{RED}[ERR] Missing entrypoint '{spec.entrypoint}' in {tdir}{GREEN}")
+        nmap_bin = self.installer.resolve_binary("nmap")
+        if not nmap_bin:
+            print(f"{RED}[ERR] nmap binary not found in PATH.{GREEN}")
             self._pause()
             return
 
-        py = self.installer.tool_python(tool_name)
-        self._execute([py, str(script)], cwd=tdir, label=tool_name)
+        print("----- NMAP PRESET LAUNCHER -----")
+        target = input("Target host / IP / CIDR (e.g. 127.0.0.1 or scanme.nmap.org) >> ").strip()
+        if not target:
+            print(f"{RED}[ERR] Empty target. Aborting.{GREEN}")
+            self._pause()
+            return
+
+        print("\nSelect scan preset:")
+        print("01) Quick Fast Scan        (-F -T4)")
+        print("02) Service & Scripts      (-sV -sC -T4)")
+        print("03) Stealth SYN Top-1000   (-sS -T4 --top-ports 1000, root)")
+        print("04) Full All-Ports + Ver   (-p- -T4 -sV)")
+        print("05) Custom Port Range      (-p <ports> -sV)")
+        mode = input(">> ").strip()
+
+        preset_map = {"1": "quick", "01": "quick", "2": "service", "02": "service", "3": "stealth", "03": "stealth", "4": "full", "04": "full", "5": "custom", "05": "custom"}
+        preset = preset_map.get(mode, "quick")
+        extra_ports = ""
+        if preset == "custom":
+            extra_ports = input("Ports (e.g. 22,80,443 or 1-1024) >> ").strip()
+
+        cmd = build_nmap_command(nmap_bin, target, preset, extra_ports)
+        if preset == "stealth" and not is_admin() and platform.system() != "Windows":
+            cmd = ["sudo", *cmd]
+        self._execute(cmd, label="nmap")
 
     def run_sqlmap(self) -> None:
         self.clear_fn()
@@ -133,6 +274,78 @@ class ToolRunner:
         py = self.installer.tool_python("sqlmap")
         cmd = build_sqlmap_command(py, target, preset, technique, dbms, level, risk)
         self._execute(cmd, cwd=tdir, label="sqlmap")
+
+    def run_sublist3r(self) -> None:
+        self.clear_fn()
+        print("----- SUBLIST3R SUBDOMAIN ENUMERATOR -----")
+        domain = input("Target domain (e.g. example.com) >> ").strip()
+        if not domain:
+            print(f"{RED}[ERR] Empty domain. Aborting.{GREEN}")
+            self._pause()
+            return
+
+        print("\nSelect a preset:")
+        print("01) Standard Passive Enum")
+        print("02) Fast Multi-Threaded (40 threads) + Save TXT")
+        print("03) Verbose + Common Web Ports (80,443)")
+        mode = input(">> ").strip()
+
+        tdir = self.installer.tool_dir("Sublist3r")
+        py = self.installer.tool_python("Sublist3r")
+        cmd = [py, "sublist3r.py", "-d", domain]
+        if mode in ("2", "02"):
+            cmd.extend(["-t", "40", "-o", f"{domain.replace('.', '_')}_subdomains.txt"])
+        elif mode in ("3", "03"):
+            cmd.extend(["-v", "-p", "80,443"])
+
+        self._execute(cmd, cwd=tdir, label="Sublist3r")
+
+    def run_sherlock(self) -> None:
+        self.clear_fn()
+        bin_path = self.installer.resolve_binary("sherlock")
+        if not bin_path:
+            print(f"{RED}[ERR] sherlock binary not found.{GREEN}")
+            self._pause()
+            return
+
+        print("----- SHERLOCK USERNAME OSINT -----")
+        username = input("Target username >> ").strip()
+        if not username:
+            print(f"{RED}[ERR] Empty username. Aborting.{GREEN}")
+            self._pause()
+            return
+
+        print("\nSelect a preset:")
+        print("01) Fast Found-Only (--print-found --timeout 10)")
+        print("02) Found-Only + Save TXT report")
+        print("03) Include NSFW sites")
+        mode = input(">> ").strip()
+        preset = {"2": "save", "02": "save", "3": "nsfw", "03": "nsfw"}.get(mode, "fast")
+
+        self._execute(build_sherlock_command(bin_path, username, preset), label="sherlock")
+
+    def run_holehe(self) -> None:
+        self.clear_fn()
+        bin_path = self.installer.resolve_binary("holehe")
+        if not bin_path:
+            print(f"{RED}[ERR] holehe binary not found.{GREEN}")
+            self._pause()
+            return
+
+        print("----- HOLEHE EMAIL OSINT -----")
+        email = input("Target email address >> ").strip()
+        if not email or "@" not in email:
+            print(f"{RED}[ERR] Invalid email address. Aborting.{GREEN}")
+            self._pause()
+            return
+
+        print("\nSelect a preset:")
+        print("01) Registered Accounts Only (--only-used)")
+        print("02) Full Verbose Check (all platforms)")
+        mode = input(">> ").strip()
+        only_used = mode not in ("2", "02")
+
+        self._execute(build_holehe_command(bin_path, email, only_used=only_used), label="holehe")
 
     def run_pagodo(self) -> None:
         self.clear_fn()
@@ -215,6 +428,97 @@ class ToolRunner:
         cmd = [py, "DRipper.py", "-s", target, "-p", port, "-t", turbo]
         self._execute(cmd, cwd=tdir, label="DDoSRipper")
 
+    def run_ytdlp(self) -> None:
+        self.clear_fn()
+        bin_path = self.installer.resolve_binary("yt-dlp")
+        if not bin_path:
+            print(f"{RED}[ERR] yt-dlp binary not found.{GREEN}")
+            self._pause()
+            return
+
+        print("----- YT-DLP MEDIA PRESET LAUNCHER -----")
+        url = input("Video or Playlist URL >> ").strip()
+        if not url:
+            print(f"{RED}[ERR] Empty URL. Aborting.{GREEN}")
+            self._pause()
+            return
+
+        print("\nSelect download preset:")
+        print("01) Best Quality MP4")
+        print("02) Audio Only (MP3, max quality)")
+        print("03) 1080p Max MP4")
+        print("04) Entire Playlist -> MP3")
+        mode = input(">> ").strip()
+        preset = {"2": "mp3", "02": "mp3", "3": "1080p", "03": "1080p", "4": "playlist_mp3", "04": "playlist_mp3"}.get(mode, "best_mp4")
+
+        self._execute(build_ytdlp_command(bin_path, url, preset), label="yt-dlp")
+
+    def run_http_audit(self) -> None:
+        self.clear_fn()
+        print("----- BUILT-IN DNS & HTTP SECURITY HEADER AUDIT -----")
+        target = input("Target URL or domain (e.g. https://example.com) >> ").strip()
+        if not target:
+            print(f"{RED}[ERR] Empty target. Aborting.{GREEN}")
+            self._pause()
+            return
+
+        print(f"\n[*] Probing {target}...")
+        report = audit_http_target(target)
+        print(f"\n{CYAN}Host:{GREEN}       {report['host']}")
+        print(f"{CYAN}DNS IPs:{GREEN}    {', '.join(report['ips']) or 'Unresolved'}")
+        print(f"{CYAN}Final URL:{GREEN}  {report['url']}")
+        print(f"{CYAN}HTTP Code:{GREEN}  {report['status']}")
+        if report["server"]:
+            print(f"{YELLOW}Server:{GREEN}     {report['server']}")
+        if report["powered_by"]:
+            print(f"{YELLOW}Powered-By:{GREEN} {report['powered_by']} (consider hiding)")
+        if report["error"]:
+            print(f"{RED}[ERR] {report['error']}{GREEN}")
+
+        present = report["present_headers"]
+        missing = report["missing_headers"]
+        print(f"\n[+] Present Security Headers ({len(present)}/{len(SECURITY_HEADERS)}):")
+        for k, v in present.items():
+            print(f"    OK   {k}: {v[:90]}")
+        if missing:
+            print(f"\n{YELLOW}[-] Missing Security Headers ({len(missing)}):{GREEN}")
+            for h in missing:
+                print(f"    MISS {h}")
+        self._pause()
+
+    def run_port_probe(self) -> None:
+        self.clear_fn()
+        print("----- BUILT-IN CONCURRENT TCP PORT PROBE -----")
+        host = input("Target host or IP (e.g. 127.0.0.1) >> ").strip()
+        if not host:
+            print(f"{RED}[ERR] Empty host. Aborting.{GREEN}")
+            self._pause()
+            return
+
+        print("\nSelect port preset:")
+        print("01) Top 20 Common Ports")
+        print("02) Common Web / Dev Ports (80, 443, 3000, 8000, 8080...)")
+        print("03) Custom Range (e.g. 1-1024)")
+        mode = input(">> ").strip()
+
+        ports: list[int] = list(TOP_PORTS)
+        if mode in ("2", "02"):
+            ports = list(WEB_PORTS)
+        elif mode in ("3", "03"):
+            raw = input("Range start-end (e.g. 1-1024) >> ").strip()
+            if "-" in raw:
+                a, b = raw.split("-", 1)
+                if a.isdigit() and b.isdigit() and 1 <= int(a) <= int(b) <= 65535:
+                    ports = list(range(int(a), int(b) + 1))
+
+        print(f"\n[*] Scanning {len(ports)} TCP ports on {host}...")
+        open_ports = scan_tcp_ports(host, ports)
+        if open_ports:
+            print(f"\n{CYAN}[+] Open TCP Ports ({len(open_ports)}):{GREEN} {', '.join(map(str, open_ports))}")
+        else:
+            print(f"\n{YELLOW}[-] No open TCP ports found in selected preset.{GREEN}")
+        self._pause()
+
     def run_mac_changer(self) -> None:
         self.clear_fn()
         print("----- UNIVERSAL MAC SPOOFER -----")
@@ -270,15 +574,25 @@ class ToolRunner:
         self._pause()
 
     def dispatch(self, tool_name: str) -> None:
-        custom_map: dict[str, Callable[[], None]] = {
+        runners: dict[str, Callable[[], None]] = {
+            "nmap": self.run_nmap,
             "sqlmap": self.run_sqlmap,
-            "pagodo": self.run_pagodo,
-            "EmailAll": self.run_emailall,
-            "DDoSRipper": self.run_ddos_ripper,
+            "Sublist3r": self.run_sublist3r,
             "MAC_changer": self.run_mac_changer,
+            "DDoSRipper": self.run_ddos_ripper,
+            "sherlock": self.run_sherlock,
+            "holehe": self.run_holehe,
+            "EmailAll": self.run_emailall,
+            "pagodo": self.run_pagodo,
+            "yt-dlp": self.run_ytdlp,
+            "http_audit": self.run_http_audit,
+            "port_probe": self.run_port_probe,
         }
-        runner = custom_map.get(tool_name)
-        if runner:
-            runner()
+        fn = runners.get(tool_name)
+        if fn:
+            fn()
         else:
-            self.run_generic(tool_name)
+            spec = TOOL_CATALOG[tool_name]
+            tdir = self.installer.tool_dir(tool_name)
+            script = tdir / spec.entrypoint
+            self._execute([self.installer.tool_python(tool_name), str(script)], cwd=tdir, label=tool_name)

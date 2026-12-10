@@ -1,4 +1,4 @@
-"""Declarative catalog of supported GitHub CLI tools and categories."""
+"""Declarative catalog of supported Pentest, OSINT, and Utility CLI tools."""
 
 from __future__ import annotations
 
@@ -8,91 +8,115 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class ToolSpec:
     name: str
-    url: str
-    branch: str
     category: str
     description: str
+    install_mode: str  # "git" | "pip" | "host" | "builtin"
+    url: str = ""
+    branch: str = "master"
     entrypoint: str = "script.py"
+    pip_package: str = ""
+    bin_name: str = ""
     extra_pip: tuple[str, ...] = ()
-    host_only: bool = False
 
 
 TOOL_CATALOG: dict[str, ToolSpec] = {
+    # --- Pentesting & Recon ---
+    "nmap": ToolSpec(
+        name="nmap",
+        category="pentest",
+        description="Network discovery & port/service scanner (host binary)",
+        install_mode="host",
+        bin_name="nmap",
+    ),
     "sqlmap": ToolSpec(
         name="sqlmap",
-        url="https://github.com/sqlmapproject/sqlmap.git",
-        branch="master",
         category="pentest",
         description="Automated SQL injection & database takeover tool",
+        install_mode="git",
+        url="https://github.com/sqlmapproject/sqlmap.git",
+        branch="master",
         entrypoint="sqlmap.py",
     ),
-    "pagodo": ToolSpec(
-        name="pagodo",
-        url="https://github.com/opsdisk/pagodo.git",
-        branch="master",
+    "Sublist3r": ToolSpec(
+        name="Sublist3r",
         category="pentest",
-        description="Passive Google Dork automation & OSINT scanner",
-        entrypoint="pagodo.py",
-    ),
-    "EmailAll": ToolSpec(
-        name="EmailAll",
-        url="https://github.com/Taonn/EmailAll.git",
+        description="Fast subdomain enumeration using OSINT sources",
+        install_mode="git",
+        url="https://github.com/aboul3la/Sublist3r.git",
         branch="master",
-        category="pentest",
-        description="Domain email discovery & OSINT collector",
-        entrypoint="emailall.py",
-        extra_pip=("fire", "loguru", "prettytable", "fake-useragent", "lxml"),
+        entrypoint="sublist3r.py",
     ),
     "MAC_changer": ToolSpec(
         name="MAC_changer",
-        url="https://github.com/EngineerRancho/MAC_changer.git",
-        branch="master",
         category="pentest",
-        description="Cross-platform MAC address spoofer (built-in host runner)",
-        host_only=True,
+        description="Cross-platform MAC address spoofer (built-in)",
+        install_mode="builtin",
     ),
     "DDoSRipper": ToolSpec(
         name="DDoSRipper",
-        url="https://github.com/palahsu/DDoS-Ripper.git",
-        branch="master",
         category="pentest",
         description="Network stress tester (authorized lab targets only)",
+        install_mode="git",
+        url="https://github.com/palahsu/DDoS-Ripper.git",
+        branch="main",
         entrypoint="DRipper.py",
     ),
-    "calculator": ToolSpec(
-        name="calculator",
-        url="https://github.com/ToaBollua/tools4toolkit.git",
-        branch="calculator",
-        category="calculation",
-        description="Interactive CLI calculator",
+    # --- OSINT & Intelligence ---
+    "sherlock": ToolSpec(
+        name="sherlock",
+        category="osint",
+        description="Hunt usernames across 400+ social networks",
+        install_mode="pip",
+        pip_package="sherlock-project",
+        bin_name="sherlock",
     ),
-    "IMC": ToolSpec(
-        name="IMC",
-        url="https://github.com/ToaBollua/tools4toolkit.git",
-        branch="IMC",
-        category="calculation",
-        description="Body Mass Index (BMI) calculator",
+    "holehe": ToolSpec(
+        name="holehe",
+        category="osint",
+        description="Check email registration across 120+ platforms",
+        install_mode="pip",
+        pip_package="holehe",
+        bin_name="holehe",
     ),
-    "watch": ToolSpec(
-        name="watch",
-        url="https://github.com/ToaBollua/tools4toolkit.git",
-        branch="time",
-        category="calculation",
-        description="Live terminal clock widget",
+    "EmailAll": ToolSpec(
+        name="EmailAll",
+        category="osint",
+        description="Domain email discovery & OSINT collector",
+        install_mode="git",
+        url="https://github.com/Taonn/EmailAll.git",
+        branch="master",
+        entrypoint="emailall.py",
+        extra_pip=("fire", "loguru", "prettytable", "fake-useragent", "lxml"),
     ),
-    "QRcode": ToolSpec(
-        name="QRcode",
-        url="https://github.com/ToaBollua/tools4toolkit.git",
-        branch="qrcode",
+    "pagodo": ToolSpec(
+        name="pagodo",
+        category="osint",
+        description="Passive Google Dork automation & OSINT scanner",
+        install_mode="git",
+        url="https://github.com/opsdisk/pagodo.git",
+        branch="master",
+        entrypoint="pagodo.py",
+    ),
+    # --- Network & Media Utilities ---
+    "yt-dlp": ToolSpec(
+        name="yt-dlp",
         category="utility",
-        description="QR code generator",
+        description="Video & audio downloader with MP4/MP3 presets",
+        install_mode="host",
+        pip_package="yt-dlp",
+        bin_name="yt-dlp",
     ),
-    "barcode": ToolSpec(
-        name="barcode",
-        url="https://github.com/ToaBollua/tools4toolkit.git",
-        branch="barcode",
+    "http_audit": ToolSpec(
+        name="http_audit",
         category="utility",
-        description="Barcode sequence generator",
+        description="Instant DNS + HTTP security headers & server fingerprint audit",
+        install_mode="builtin",
+    ),
+    "port_probe": ToolSpec(
+        name="port_probe",
+        category="utility",
+        description="Fast built-in concurrent TCP port scanner (zero external deps)",
+        install_mode="builtin",
     ),
 }
 

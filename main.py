@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bollua_CLItool — Menu-driven preset launcher for GitHub CLI & pentest tools.
+"""Bollua_CLItool — Menu-driven preset launcher for Pentesting, OSINT & Utility CLIs.
 
 Educational and authorized lab purposes only.
 """
@@ -16,7 +16,7 @@ from core.installer import ToolInstaller
 from runners.tools import ToolRunner
 
 __author__ = "Bollua // GlitchPoint Studios"
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 
 
 class CLITool:
@@ -39,7 +39,7 @@ class CLITool:
                 return
 
         spec = TOOL_CATALOG[tool_name]
-        if spec.host_only:
+        if spec.install_mode in ("builtin", "host"):
             self.runner.dispatch(tool_name)
             return
 
@@ -53,8 +53,13 @@ class CLITool:
             self.clean_screen()
             print(f"----- {title} -----")
             for idx, spec in enumerate(tools, start=1):
-                status = f"{CYAN}[INSTALLED]{GREEN}" if self.installer.is_installed(spec.name) else f"{YELLOW}[REMOTE]{GREEN}"
-                print(f"{idx:02d}) {spec.name:<13} {status} - {spec.description}")
+                if spec.install_mode == "builtin":
+                    badge = f"{CYAN}[BUILT-IN]{GREEN}"
+                elif self.installer.is_installed(spec.name):
+                    badge = f"{CYAN}[READY]{GREEN}   "
+                else:
+                    badge = f"{YELLOW}[INSTALL]{GREEN} "
+                print(f"{idx:02d}) {spec.name:<12} {badge} - {spec.description}")
             print("00) Back to Root Terminal")
 
             opt = input(">> ").strip()
@@ -93,10 +98,10 @@ class CLITool:
         self.clean_screen()
         installed = [
             name for name, spec in TOOL_CATALOG.items()
-            if not spec.host_only and self.installer.is_installed(name)
+            if spec.install_mode in ("git", "pip") and self.installer.tool_dir(name).exists()
         ]
         if not installed:
-            print(f"{YELLOW}[!] No cloned tools installed in {self.config.base_path}.{GREEN}")
+            print(f"{YELLOW}[!] No local tools installed in {self.config.base_path}.{GREEN}")
             input("\n[!] Press Enter to return...")
             return
 
@@ -116,9 +121,9 @@ class CLITool:
             self.clean_screen()
             preview_state = "ON" if self.config.confirm_before_run else "OFF"
             print("----- SYSTEM SETTINGS -----")
-            print(f"01) Change Clone Directory        ({self.config.base_path})")
+            print(f"01) Change Tools Directory        ({self.config.base_path})")
             print("02) Display Interface MAC Addresses")
-            print("03) Update All Installed Tools    (git pull)")
+            print("03) Update All Installed Tools    (git pull / pip -U)")
             print("04) Uninstall an Installed Tool")
             print(f"05) Command Preview Confirmation  [{preview_state}]")
             print("00) Back to Root Terminal")
@@ -146,19 +151,19 @@ class CLITool:
         while True:
             self.clean_screen()
             print(f"----- ROOT TERMINAL (v{__version__}) -----")
-            print("01) Pentesting Subsystem")
-            print("02) Calculation Subsystem")
-            print("03) Utility Subsystem")
+            print("01) Pentesting & Recon Subsystem")
+            print("02) OSINT & Intelligence Subsystem")
+            print("03) Network & Media Utilities")
             print("99) System Settings")
             print("00) Exit")
 
             opt = input(">> ").strip()
             if opt in ("1", "01"):
-                self.category_menu("PENTEST SUBSYSTEM", "pentest")
+                self.category_menu("PENTEST & RECON SUBSYSTEM", "pentest")
             elif opt in ("2", "02"):
-                self.category_menu("CALCULATION SUBSYSTEM", "calculation")
+                self.category_menu("OSINT & INTELLIGENCE SUBSYSTEM", "osint")
             elif opt in ("3", "03"):
-                self.category_menu("UTILITY SUBSYSTEM", "utility")
+                self.category_menu("NETWORK & MEDIA UTILITIES", "utility")
             elif opt == "99":
                 self.settings_menu()
             elif opt in ("0", "00", "exit", "q"):
